@@ -4,6 +4,9 @@ type ReviewResult = {
   filename: string;
   pages?: number;
   textChars?: number;
+  via?: "text" | "images";
+  model?: string;
+  imagePages?: number;
   actions?: string[];
   notes?: string[];
   raw?: string;
@@ -54,6 +57,8 @@ function renderResult(r: ReviewResult): void {
   meta.textContent = [
     r.pages !== undefined ? `${r.pages} page(s)` : null,
     r.textChars !== undefined ? `${r.textChars} chars extracted` : null,
+    r.via ? `reviewed via ${r.via === "images" ? `page images (${r.imagePages ?? "?"} shown)` : "text"}` : null,
+    r.model ?? null,
   ]
     .filter(Boolean)
     .join(" \u00b7 ");
@@ -90,9 +95,9 @@ reviewBtn.addEventListener("click", async () => {
   resultsEl.innerHTML = "";
   try {
     const res = await fetch("/api/review", { method: "POST", body: form });
-    const data = (await res.json()) as { model?: string; results?: ReviewResult[]; error?: string };
+    const data = (await res.json()) as { results?: ReviewResult[]; error?: string };
     if (!res.ok) throw new Error(data.error ?? "Review request failed");
-    statusEl.textContent = `Done \u2014 model: ${data.model ?? "?"}`;
+    statusEl.textContent = "Done";
     for (const r of data.results ?? []) renderResult(r);
   } catch (err) {
     statusEl.textContent = err instanceof Error ? err.message : "Review request failed";

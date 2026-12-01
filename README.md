@@ -6,9 +6,16 @@ with your reviewer skill as the system prompt. You get back **actions** (things
 to fix) and **notes** (remarks / things to verify) for **each** drawing.
 
 The API uses the official TypeScript SDK
-([`@mistralai/mistralai`](https://github.com/mistralai/client-ts)), model
-`mistral-small-latest` by default (override with `MISTRAL_MODEL`). The API key
+([`@mistralai/mistralai`](https://github.com/mistralai/client-ts)). The API key
 stays on the server and is never sent to the browser.
+
+Two review paths, chosen automatically per PDF:
+
+- **Text layer present** (CAD-exported PDFs): the extracted text is reviewed
+  with `MISTRAL_MODEL` (default `mistral-small-latest`).
+- **Image-only / scanned PDF** (little or no extractable text, like the ones in
+  your screenshot): the first pages are rendered to images and reviewed
+  visually with `MISTRAL_VISION_MODEL` (default `pixtral-large-latest`).
 
 ## Architecture
 
@@ -49,8 +56,9 @@ MISTRAL_API_KEY=your-mistral-api-key-here
 ```
 
 Get a key from the [Mistral AI console](https://console.mistral.ai/api-keys/).
-Optionally set `MISTRAL_MODEL` (default `mistral-small-latest`) and `PORT`
-(default 3000).
+Optionally set `PORT` (default 3000), `MISTRAL_MODEL` (default
+`mistral-small-latest`), and `MISTRAL_VISION_MODEL` (default
+`pixtral-large-latest`).
 
 Put your own reviewer skill in `skills/2d-drawing-reviewer.md`.
 
@@ -94,16 +102,26 @@ Response:
 
 ```json
 {
-  "model": "mistral-small-latest",
   "results": [
     {
       "filename": "drawing-a.pdf",
       "pages": 1,
       "textChars": 298,
+      "via": "text",
+      "model": "mistral-small-latest",
       "actions": ["Add missing general tolerance block"],
       "notes": ["Revision C title block looks complete"]
     },
-    { "filename": "scan.pdf", "error": "Could not extract text from this PDF" }
+    {
+      "filename": "scan.pdf",
+      "pages": 1,
+      "textChars": 16,
+      "via": "images",
+      "model": "pixtral-large-latest",
+      "imagePages": 1,
+      "actions": ["..."],
+      "notes": ["..."]
+    }
   ]
 }
 ```
@@ -113,10 +131,8 @@ batch (it is reported in that file's `error` field).
 
 ## Limitations
 
-- Review is based on the PDF's **extracted text** (dimensions, notes, title
-  block text in CAD-exported PDFs). Purely scanned/image-only drawings yield
-  little text; the model is told to flag that. For visual review of
-  image-only drawings you would need a vision model and page rendering — not
-  included in this minimal version.
+- PDFs with a text layer are reviewed as text (cheap, fast). Image-only or
+  scanned PDFs are rendered page-by-page (first 5 pages, ~1600 px wide PNG)
+  and reviewed visually with the vision model — this uses more tokens per page.
 - Up to 10 files per request, 25 MB per file, and extracted text is truncated
   to 60,000 characters per file before being sent to the model.
