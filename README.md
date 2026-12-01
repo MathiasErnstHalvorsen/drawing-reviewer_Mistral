@@ -169,3 +169,7 @@ batch (it is reported in that file's `error` field).
   to 60,000 characters per file before being sent to the model.
 - Redline boxes come from the model's own coordinates plus the grounding pass
   — treat them as a guide; use click-to-pin for exact placement.
+- **Resilience:** page images are sent to the model as JPEG (auto-downscaled if
+  over ~8 MB), and API calls retry with backoff on 408/429/5xx including 520
+  (Cloudflare origin errors). If a file still fails with a 5xx, just run the
+  review again after a minute.

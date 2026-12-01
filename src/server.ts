@@ -145,6 +145,8 @@ function apiErrorMessage(model: string, status?: number): string {
   if (status === 403 || status === 404)
     return `${base} (${status}: model "${model}" not found/not enabled — pick an available model in the Mistral console)`;
   if (status === 429) return `${base} (429: rate limit or quota exhausted — check billing/usage in the Mistral console)`;
+  if (status && status >= 500)
+    return `${base} (HTTP ${status}: Mistral server-side error — the app auto-retries; if it persists, wait a minute and run the review again)`;
   return status ? `${base} (HTTP ${status})` : base;
 }
 
@@ -154,8 +156,17 @@ type ChatMessage =
   | { role: "system"; content: string }
   | { role: "user"; content: string | Array<TextChunk | ImageChunk> };
 
+const RETRY_OPTIONS = {
+  retries: {
+    strategy: "backoff" as const,
+    backoff: { initialInterval: 2000, maxInterval: 30_000, exponent: 2, maxElapsedTime: 120_000 },
+    retryConnectionErrors: true,
+  },
+  retryCodes: ["408", "425", "429", "500", "502", "503", "504", "520", "522", "524"],
+};
+
 async function callModel(model: string, messages: ChatMessage[]): Promise<string> {
-  const completion = await client.chat.complete({ model, messages });
+  const completion = await client.chat.complete({ model, messages }, RETRY_OPTIONS);
   const content = completion.choices[0]?.message?.content;
   return typeof content === "string" ? content : "";
 }
@@ -335,6 +346,32 @@ async function renderMarkups(
   return { markups, annotatedPdf };
 }
 
+const MAX_MODEL_IMAGE_CHARS = 11_000_000;
+
+async function pngToJpegDataUrl(png: Buffer, maxWidth: number, quality = 0.85): Promise<string> {
+  const img = await loadImage(png);
+  let w = img.width;
+  let h = img.height;
+  if (w > maxWidth) {
+    h = Math.round((h * maxWidth) / w);
+    w = maxWidth;
+  }
+  const canvas = createCanvas(w, h);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  return `data:image/jpeg;base64,${canvas.toBuffer("image/jpeg", quality).toString("base64")}`;
+}
+
+async function modelImageDataUrl(png: Buffer): Promise<string> {
+  let url = await pngToJpegDataUrl(png, IMAGE_DESIRED_WIDTH);
+  if (url.length > MAX_MODEL_IMAGE_CHARS) {
+    url = await pngToJpegDataUrl(png, 1600, 0.8);
+  }
+  return url;
+}
+
 async function cropImage(png: Buffer, width: number, height: number, cx1: number, cy1: number, cx2: number, cy2: number): Promise<Buffer> {
   const img = await loadImage(png);
   const sx = (cx1 / 100) * img.width;
@@ -364,6 +401,7 @@ async function groundBoxes(pages: PageImg[], findings: Finding[], model: string)
     const cy2 = Math.min(100, y2 + my);
     try {
       const crop = await cropImage(page.png, page.width, page.height, cx1, cy1, cx2, cy2);
+      const cropUrl = await pngToJpegDataUrl(crop, 2000, 0.85);
       const prompt = [
         "This image is a zoomed crop of an engineering drawing page.",
         `Return the TIGHT bounding box of the following finding, as JSON only: {"box":[x1,y1,x2,y2]} in percent (0-100) of THIS image (top-left and bottom-right corners), or {"box":null} if the issue is not visible.`,
@@ -375,7 +413,7 @@ async function groundBoxes(pages: PageImg[], findings: Finding[], model: string)
           role: "user",
           content: [
             { type: "text", text: prompt },
-            { type: "image_url", imageUrl: `data:image/png;base64,${crop.toString("base64")}` },
+            { type: "image_url", imageUrl: cropUrl },
           ],
         },
       ]);
@@ -493,7 +531,10 @@ async function reviewFile(
         height: p.height,
         page: p.pageNumber,
       }));
-      const images = pageImgs.map((p) => p.dataUrl).filter((u): u is string => Boolean(u));
+      const images: string[] = [];
+      for (const p of pageImgs) {
+        images.push(await modelImageDataUrl(p.png));
+      }
       imagePages = images.length;
       if (images.length === 0) {
         return { result: { ...meta, via, model, error: "No extractable text and pages could not be rendered to images" } };
