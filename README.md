@@ -106,9 +106,16 @@ npm run typecheck   # type-checks both the API server and the browser app
   clause) and `page` when the model can place it.
 - **Live per-file progress** — reviews run as a background job; the UI polls
   and shows each file as queued → reviewing → done.
-- **Redline markups** — for visual reviews, findings with a `box` (percent of
-  the page image) are drawn as numbered, severity-colored boxes on the page.
-  Each card shows the annotated page image and an **Annotated PDF** download.
+- **Redline markups** — for visual reviews, findings with a `box` ([x1, y1,
+  x2, y2] percent corners of the page image) are drawn as numbered,
+  severity-colored boxes on the page. Pages are rendered at 2400 px and each
+  box is refined by a second "grounding" pass on a zoomed crop
+  (`MARKUP_GROUNDING=false` in `.env` disables it). Each card shows the
+  annotated page image and an **Annotated PDF** download.
+- **Manual correction pins** — click anywhere on the annotated page image to
+  drop a purple `M` pin at the exact spot (undo available). Pins are merged
+  with the model's boxes and included in the Annotated PDF, so a human always
+  has the final say on placement.
 - **Result cache** — files are hashed (SHA-256); re-uploading an unchanged PDF
   returns the cached result instantly (errors are never cached).
 - **Export** — combined **Report (PDF)** for the whole batch and a **Findings
@@ -160,5 +167,5 @@ batch (it is reported in that file's `error` field).
   and reviewed visually with the vision model — this uses more tokens per page.
 - Up to 10 files per request, 25 MB per file, and extracted text is truncated
   to 60,000 characters per file before being sent to the model.
-- Redline boxes come from the model's own coordinates — treat them as a guide
-  and always check the drawing itself.
+- Redline boxes come from the model's own coordinates plus the grounding pass
+  — treat them as a guide; use click-to-pin for exact placement.

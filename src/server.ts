@@ -19,9 +19,12 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_TEXT_CHARS = 60_000;
 const MIN_TEXT_CHARS = 200;
 const MAX_IMAGE_PAGES = 5;
-const IMAGE_DESIRED_WIDTH = 1600;
+const IMAGE_DESIRED_WIDTH = 2400;
 const JOB_TTL_MS = 60 * 60 * 1000;
 const CACHE_MAX = 200;
+const GROUNDING_ENABLED = process.env.MARKUP_GROUNDING !== "false";
+const GROUND_MAX_CALLS = 8;
+const PIN_COLOR = "#8b5cf6";
 
 const apiKey = process.env.MISTRAL_API_KEY;
 if (!apiKey) {
@@ -48,12 +51,12 @@ const OUTPUT_INSTRUCTIONS = [
   '    "location": "where on the drawing, e.g. sheet 1, detail view B, hole callout",',
   '    "standard": "optional standard/clause reference, e.g. ASME Y14.5-2018 para 5.2",',
   '    "page": 1,',
-  '    "box": [x, y, width, height] | null',
+  '    "box": [x1, y1, x2, y2] | null',
   "  } ] }",
   "Rules:",
   '- "type": "action" = must be changed or fixed on the drawing; "note" = remark or thing to verify.',
   '- "severity": critical = unsafe / non-compliant / blocks release; major = should be fixed; minor = remark.',
-  '- "box": bounding box of the issue on the attached page image, as [x, y, width, height] in PERCENT (0-100) of the page width/height. null when there is no image or the issue is not locatable.',
+  '- "box": bounding box of the issue on the attached page image as [x1, y1, x2, y2] = TOP-LEFT and BOTTOM-RIGHT corners, in PERCENT (0-100) of the page width/height. Make it tight around the feature. null when there is no image or the issue is not locatable.',
   '- "page": 1-based page number the finding refers to (default 1).',
   '- If something is missing or illegible, make it a "note" and say so in "text".',
 ].join("\n");
@@ -83,6 +86,7 @@ function loadReviewerSkill(): string {
 }
 
 type Severity = "critical" | "major" | "minor";
+type Box = [number, number, number, number];
 
 type Finding = {
   type: "action" | "note";
@@ -91,10 +95,12 @@ type Finding = {
   location?: string;
   standard?: string;
   page?: number;
-  box?: [number, number, number, number] | null;
+  box?: Box | null;
 };
 
+type Pin = { page: number; box: Box };
 type Markup = { page: number; dataUrl: string };
+type PageImg = { png: Buffer; dataUrl: string; width: number; height: number; page: number };
 
 type JobFile = {
   id: string;
@@ -116,7 +122,12 @@ type Job = { id: string; status: "running" | "done"; createdAt: number; results:
 
 type FileResult = Omit<JobFile, "id" | "status">;
 
-type StoredJob = { job: Job; annotated: Map<string, Buffer> };
+type StoredJob = {
+  job: Job;
+  annotated: Map<string, Buffer>;
+  pageImgs: Map<string, PageImg[]>;
+  pins: Map<string, Pin[]>;
+};
 
 const store = new Map<string, StoredJob>();
 const cache = new Map<string, { result: FileResult; annotatedPdf?: Buffer }>();
@@ -149,6 +160,25 @@ async function callModel(model: string, messages: ChatMessage[]): Promise<string
   return typeof content === "string" ? content : "";
 }
 
+function clampPct(n: number): number {
+  return Math.min(100, Math.max(0, n));
+}
+
+function normalizeBox(raw: unknown): Box | null {
+  if (!Array.isArray(raw) || raw.length !== 4 || !raw.every((n) => typeof n === "number" && Number.isFinite(n))) {
+    return null;
+  }
+  let [a, b, c, d] = raw as number[];
+  a = clampPct(a);
+  b = clampPct(b);
+  c = clampPct(c);
+  d = clampPct(d);
+  if (a > c) [a, c] = [c, a];
+  if (b > d) [b, d] = [d, b];
+  if (c - a < 0.5 || d - b < 0.5) return null;
+  return [a, b, c, d];
+}
+
 function normalizeFinding(f: unknown): Finding | null {
   if (typeof f !== "object" || f === null) return null;
   const o = f as Record<string, unknown>;
@@ -167,15 +197,7 @@ function normalizeFinding(f: unknown): Finding | null {
   const standard = typeof o.standard === "string" && o.standard ? o.standard : undefined;
   const page =
     typeof o.page === "number" && Number.isFinite(o.page) && o.page >= 1 ? Math.floor(o.page) : undefined;
-  let box: Finding["box"] = null;
-  if (
-    Array.isArray(o.box) &&
-    o.box.length === 4 &&
-    o.box.every((n) => typeof n === "number" && Number.isFinite(n))
-  ) {
-    box = o.box as [number, number, number, number];
-  }
-  return { type, severity, text, location, standard, page, box };
+  return { type, severity, text, location, standard, page, box: normalizeBox(o.box) };
 }
 
 function parseReview(raw: string): { findings: Finding[] } | { raw: string } {
@@ -192,10 +214,10 @@ function parseReview(raw: string): { findings: Finding[] } | { raw: string } {
       const legacy: Finding[] = [
         ...actions
           .filter((a): a is string => typeof a === "string")
-          .map((text) => ({ type: "action" as const, severity: "major" as const, text })),
+          .map((text) => ({ type: "action" as const, severity: "major" as const, text, box: null })),
         ...notes
           .filter((n): n is string => typeof n === "string")
-          .map((text) => ({ type: "note" as const, severity: "minor" as const, text })),
+          .map((text) => ({ type: "note" as const, severity: "minor" as const, text, box: null })),
       ];
       if (legacy.length > 0) return { findings: legacy };
     } catch {
@@ -203,6 +225,18 @@ function parseReview(raw: string): { findings: Finding[] } | { raw: string } {
     }
   }
   return { raw };
+}
+
+function parseBox(raw: string): Box | null {
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  try {
+    const obj = JSON.parse(raw.slice(start, end + 1)) as { box?: unknown };
+    return normalizeBox(obj.box);
+  } catch {
+    return null;
+  }
 }
 
 function textPrompt(filename: string, pages: number, text: string): string {
@@ -227,7 +261,7 @@ function imagePrompt(filename: string, pages: number, text: string, imageCount: 
       : "No extractable text layer (image-only / scanned drawing).",
     "",
     "Review the attached page image(s) as the drawing itself: views, dimensions, tolerances, GD&T, title block, notes, and line work.",
-    "For every finding, set page and box (percent of that page image) so the issue can be marked up on the drawing.",
+    "For every finding, set page and a TIGHT box ([x1,y1,x2,y2] percent corners of that page image) so the issue can be marked up on the drawing.",
   ].join("\n");
 }
 
@@ -237,36 +271,129 @@ function severityColor(severity: Severity): string {
   return "#d9a400";
 }
 
-async function drawMarkup(png: Buffer, pageFindings: Finding[], all: Finding[]): Promise<Buffer> {
+type Marker = { box: Box; color: string; label: string };
+
+async function drawMarkup(png: Buffer, markers: Marker[]): Promise<Buffer> {
   const img = await loadImage(png);
   const canvas = createCanvas(img.width, img.height);
   const ctx = canvas.getContext("2d");
   ctx.drawImage(img, 0, 0);
-  const lineW = Math.max(3, Math.round(img.width / 350));
-  for (const f of pageFindings) {
-    if (!f.box) continue;
-    const n = all.indexOf(f) + 1;
-    const [bx, by, bw, bh] = f.box;
-    const x = (bx / 100) * img.width;
-    const y = (by / 100) * img.height;
-    const w = (bw / 100) * img.width;
-    const h = (bh / 100) * img.height;
-    const color = severityColor(f.severity);
-    ctx.strokeStyle = color;
+  const lineW = Math.max(3, Math.round(img.width / 450));
+  for (const m of markers) {
+    const [x1, y1, x2, y2] = m.box;
+    const x = (x1 / 100) * img.width;
+    const y = (y1 / 100) * img.height;
+    const w = ((x2 - x1) / 100) * img.width;
+    const h = ((y2 - y1) / 100) * img.height;
+    ctx.strokeStyle = m.color;
     ctx.lineWidth = lineW;
     ctx.strokeRect(x, y, w, h);
-    const r = Math.max(16, Math.round(img.width / 55));
-    ctx.fillStyle = color;
+    const r = Math.max(16, Math.round(img.width / 70));
+    ctx.fillStyle = m.color;
     ctx.beginPath();
     ctx.arc(x + r, y, r, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = "#ffffff";
-    ctx.font = `bold ${Math.round(r * 1.1)}px sans-serif`;
+    ctx.font = `bold ${Math.round(r * 1.05)}px sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(String(n), x + r, y + 1);
+    ctx.fillText(m.label, x + r, y + 1);
   }
   return canvas.toBuffer("image/png");
+}
+
+function markersForPage(findings: Finding[], pins: Pin[], page: number): Marker[] {
+  const markers: Marker[] = [];
+  findings.forEach((f, i) => {
+    if (f.box && (f.page ?? 1) === page) {
+      markers.push({ box: f.box, color: severityColor(f.severity), label: String(i + 1) });
+    }
+  });
+  pins.forEach((p, i) => {
+    if (p.page === page) markers.push({ box: p.box, color: PIN_COLOR, label: `M${i + 1}` });
+  });
+  return markers;
+}
+
+async function renderMarkups(
+  pages: PageImg[],
+  findings: Finding[],
+  pins: Pin[],
+): Promise<{ markups: Markup[]; annotatedPdf: Buffer }> {
+  const markups: Markup[] = [];
+  const annotatedPages: Array<{ png: Buffer; width: number; height: number }> = [];
+  for (const p of pages) {
+    const markers = markersForPage(findings, pins, p.page);
+    let pngBuf = p.png;
+    if (markers.length > 0) {
+      pngBuf = await drawMarkup(p.png, markers);
+      markups.push({ page: p.page, dataUrl: `data:image/png;base64,${pngBuf.toString("base64")}` });
+    }
+    annotatedPages.push({ png: pngBuf, width: p.width, height: p.height });
+  }
+  const annotatedPdf = await buildAnnotatedPdf(annotatedPages);
+  return { markups, annotatedPdf };
+}
+
+async function cropImage(png: Buffer, width: number, height: number, cx1: number, cy1: number, cx2: number, cy2: number): Promise<Buffer> {
+  const img = await loadImage(png);
+  const sx = (cx1 / 100) * img.width;
+  const sy = (cy1 / 100) * img.height;
+  const sw = ((cx2 - cx1) / 100) * img.width;
+  const sh = ((cy2 - cy1) / 100) * img.height;
+  const canvas = createCanvas(Math.max(1, Math.round(sw)), Math.max(1, Math.round(sh)));
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  return canvas.toBuffer("image/png");
+}
+
+async function groundBoxes(pages: PageImg[], findings: Finding[], model: string): Promise<Finding[]> {
+  const out = findings.map((f) => ({ ...f }));
+  let calls = 0;
+  for (const f of out) {
+    if (!f.box || calls >= GROUND_MAX_CALLS) continue;
+    const page = pages.find((p) => p.page === (f.page ?? 1)) ?? pages[0];
+    if (!page) continue;
+    calls++;
+    const [x1, y1, x2, y2] = f.box;
+    const mx = (x2 - x1) * 0.6;
+    const my = (y2 - y1) * 0.6;
+    const cx1 = Math.max(0, x1 - mx);
+    const cy1 = Math.max(0, y1 - my);
+    const cx2 = Math.min(100, x2 + mx);
+    const cy2 = Math.min(100, y2 + my);
+    try {
+      const crop = await cropImage(page.png, page.width, page.height, cx1, cy1, cx2, cy2);
+      const prompt = [
+        "This image is a zoomed crop of an engineering drawing page.",
+        `Return the TIGHT bounding box of the following finding, as JSON only: {"box":[x1,y1,x2,y2]} in percent (0-100) of THIS image (top-left and bottom-right corners), or {"box":null} if the issue is not visible.`,
+        `Finding: "${f.text}"${f.location ? ` (location hint: ${f.location})` : ""}`,
+      ].join("\n");
+      const raw = await callModel(model, [
+        { role: "system", content: "You are a precise visual grounding assistant. Answer with JSON only." },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: prompt },
+            { type: "image_url", imageUrl: `data:image/png;base64,${crop.toString("base64")}` },
+          ],
+        },
+      ]);
+      const box = parseBox(raw);
+      if (box) {
+        const [bx1, by1, bx2, by2] = box;
+        f.box = [
+          clampPct(cx1 + (bx1 / 100) * (cx2 - cx1)),
+          clampPct(cy1 + (by1 / 100) * (cy2 - cy1)),
+          clampPct(cx1 + (bx2 / 100) * (cx2 - cx1)),
+          clampPct(cy1 + (by2 / 100) * (cy2 - cy1)),
+        ];
+      }
+    } catch (err) {
+      console.error(`Grounding call failed for a finding in page ${f.page ?? 1}:`, err);
+    }
+  }
+  return out;
 }
 
 async function buildAnnotatedPdf(pages: Array<{ png: Buffer; width: number; height: number }>): Promise<Buffer> {
@@ -318,7 +445,7 @@ async function buildReportPdf(job: Job): Promise<Buffer> {
 async function reviewFile(
   file: Express.Multer.File,
   skill: string,
-): Promise<{ result: FileResult; annotatedPdf?: Buffer }> {
+): Promise<{ result: FileResult; annotatedPdf?: Buffer; pageImgs?: PageImg[] }> {
   const base: FileResult = { filename: file.originalname };
   if (file.buffer.subarray(0, 5).toString("latin1") !== "%PDF-") {
     return { result: { ...base, error: "Not a PDF file (missing %PDF header)" } };
@@ -341,6 +468,7 @@ async function reviewFile(
     const via: "text" | "images" = useImages ? "images" : "text";
     const model = useImages ? VISION_MODEL : MODEL;
     let imagePages: number | undefined;
+    let pageImgs: PageImg[] | undefined;
 
     try {
       if (!useImages) {
@@ -358,7 +486,7 @@ async function reviewFile(
         imageBuffer: true,
         imageDataUrl: true,
       });
-      const pageImgs = shots.pages.map((p) => ({
+      pageImgs = shots.pages.map((p) => ({
         png: Buffer.from(p.data.buffer, p.data.byteOffset, p.data.byteLength),
         dataUrl: p.dataUrl,
         width: p.width,
@@ -379,23 +507,19 @@ async function reviewFile(
         { role: "user", content },
       ]);
       const parsed = parseReview(raw);
-      const findings = "findings" in parsed ? parsed.findings : [];
-
-      const markups: Markup[] = [];
-      const annotatedPages: Array<{ png: Buffer; width: number; height: number }> = [];
-      for (const p of pageImgs) {
-        const pageFindings = findings.filter((f) => (f.page ?? 1) === p.page && f.box);
-        let pngBuf = p.png;
-        if (pageFindings.length > 0) {
-          pngBuf = await drawMarkup(p.png, pageFindings, findings);
-          markups.push({ page: p.page, dataUrl: `data:image/png;base64,${pngBuf.toString("base64")}` });
-        }
-        annotatedPages.push({ png: pngBuf, width: p.width, height: p.height });
+      let findings = "findings" in parsed ? parsed.findings : [];
+      if (GROUNDING_ENABLED && findings.some((f) => f.box)) {
+        findings = await groundBoxes(pageImgs, findings, model);
       }
-      const annotatedPdf =
-        findings.some((f) => f.box) && annotatedPages.length > 0
-          ? await buildAnnotatedPdf(annotatedPages)
-          : undefined;
+
+      const boxed = findings.some((f) => f.box);
+      let markups: Markup[] | undefined;
+      let annotatedPdf: Buffer | undefined;
+      if (boxed) {
+        const rendered = await renderMarkups(pageImgs, findings, []);
+        markups = rendered.markups;
+        annotatedPdf = rendered.annotatedPdf;
+      }
 
       return {
         result: {
@@ -404,15 +528,17 @@ async function reviewFile(
           model,
           imagePages,
           ...parsed,
-          markups: markups.length > 0 ? markups : undefined,
+          ...(findings.length > 0 ? { findings } : {}),
+          markups: markups && markups.length > 0 ? markups : undefined,
           hasAnnotatedPdf: Boolean(annotatedPdf),
         },
         annotatedPdf,
+        pageImgs,
       };
     } catch (err) {
       const status = (err as { statusCode?: number } | undefined)?.statusCode;
       console.error(`Mistral API error for ${file.originalname}:`, err);
-      return { result: { ...meta, via, model, imagePages, error: apiErrorMessage(model, status) } };
+      return { result: { ...meta, via, model, imagePages, error: apiErrorMessage(model, status) }, pageImgs };
     }
   } finally {
     await parser.destroy().catch(() => {});
@@ -435,9 +561,10 @@ async function processJob(jobId: string, files: Express.Multer.File[], skill: st
         jf.status = "done";
         continue;
       }
-      const { result, annotatedPdf } = await reviewFile(files[i], skill);
+      const { result, annotatedPdf, pageImgs } = await reviewFile(files[i], skill);
       Object.assign(jf, result);
       if (annotatedPdf) s.annotated.set(jf.id, annotatedPdf);
+      if (pageImgs) s.pageImgs.set(jf.id, pageImgs);
       if (!result.error) {
         if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
         cache.set(hash, { result, annotatedPdf });
@@ -454,6 +581,7 @@ async function processJob(jobId: string, files: Express.Multer.File[], skill: st
 }
 
 const app = express();
+app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "..", "public")));
 
 const upload = multer({
@@ -473,7 +601,7 @@ app.post("/api/review", upload.array("files", MAX_FILES), (req, res) => {
     createdAt: Date.now(),
     results: files.map((f) => ({ id: crypto.randomUUID(), filename: f.originalname, status: "pending" })),
   };
-  store.set(id, { job, annotated: new Map() });
+  store.set(id, { job, annotated: new Map(), pageImgs: new Map(), pins: new Map() });
   const skill = loadReviewerSkill();
   void processJob(id, files, skill).catch((err) => {
     console.error(`Job ${id} crashed:`, err);
@@ -502,10 +630,39 @@ app.get("/api/jobs/:id/files/:fileId/annotated.pdf", (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: "Unknown or expired job" });
   const pdf = s.annotated.get(req.params.fileId);
-  if (!pdf) return res.status(404).json({ error: "No annotated PDF for this file (only visual reviews with located findings have one)" });
+  if (!pdf) return res.status(404).json({ error: "No annotated PDF for this file (only visual reviews with located findings or manual pins have one)" });
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", 'attachment; filename="annotated.pdf"');
   return res.send(pdf);
+});
+
+app.post("/api/jobs/:id/files/:fileId/pins", async (req, res) => {
+  const s = store.get(req.params.id);
+  if (!s) return res.status(404).json({ error: "Unknown or expired job" });
+  const file = s.job.results.find((r) => r.id === req.params.fileId);
+  if (!file) return res.status(404).json({ error: "Unknown file in job" });
+  const pages = s.pageImgs.get(file.id);
+  if (!pages || pages.length === 0) {
+    return res.status(400).json({ error: "No page images stored for this file — text-only reviews cannot be marked up. Re-upload the PDF (cache cleared) to enable pinning." });
+  }
+  const body = (req.body ?? {}) as { pins?: unknown };
+  const pins: Pin[] = [];
+  if (Array.isArray(body.pins)) {
+    for (const p of body.pins.slice(0, 50)) {
+      if (typeof p !== "object" || p === null) continue;
+      const o = p as Record<string, unknown>;
+      const page = typeof o.page === "number" && o.page >= 1 ? Math.floor(o.page) : 1;
+      const box = normalizeBox(o.box);
+      if (box) pins.push({ page, box });
+    }
+  }
+  s.pins.set(file.id, pins);
+  const findings = file.findings ?? [];
+  const rendered = await renderMarkups(pages, findings, pins);
+  file.markups = rendered.markups;
+  file.hasAnnotatedPdf = true;
+  s.annotated.set(file.id, rendered.annotatedPdf);
+  return res.json({ markups: file.markups, hasAnnotatedPdf: file.hasAnnotatedPdf, pinCount: pins.length });
 });
 
 app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {

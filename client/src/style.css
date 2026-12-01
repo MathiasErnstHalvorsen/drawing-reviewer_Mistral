@@ -400,17 +400,33 @@ pre {
 
 .markups {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
+  flex-direction: column;
+  gap: 0.6rem;
   margin-top: 0.9rem;
 }
 
-.markups img {
-  max-height: 240px;
+.mk { display: inline-block; }
+
+.mk img {
+  display: block;
+  max-height: 300px;
   max-width: 100%;
   border: 1px solid var(--border);
   border-radius: 10px;
-  cursor: zoom-in;
+  cursor: crosshair;
+}
+
+.mk-cap {
+  font-size: 0.7rem;
+  color: var(--muted);
+  margin-top: 0.25rem;
+}
+
+.pin-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.3rem;
 }
 
 .pending {

@@ -14,6 +14,8 @@ type Finding = {
 
 type Markup = { page: number; dataUrl: string };
 
+type Pin = { page: number; box: [number, number, number, number] };
+
 type JobFile = {
   id: string;
   filename: string;
@@ -45,6 +47,7 @@ const jsonBtn = document.getElementById("jsonBtn") as HTMLButtonElement;
 let selectedFiles: File[] = [];
 let lastJob: Job | null = null;
 let pollTimer: number | undefined;
+const pinsByFile = new Map<string, Pin[]>();
 
 function fmtSize(bytes: number): string {
   return bytes >= 1024 * 1024
@@ -163,6 +166,84 @@ function renderFindings(r: JobFile): HTMLElement {
   return wrap;
 }
 
+function renderMarkups(r: JobFile, jobId: string): HTMLElement {
+  const wrap = document.createElement("div");
+  wrap.className = "markups";
+  for (const m of r.markups ?? []) {
+    const holder = document.createElement("div");
+    holder.className = "mk";
+    const img = document.createElement("img");
+    img.src = m.dataUrl;
+    img.alt = `Annotated page ${m.page}`;
+    img.title = "Click to drop a manual correction pin at that spot";
+    img.addEventListener("click", (e) => {
+      const rect = img.getBoundingClientRect();
+      const x = ((e.clientX - rect.left) / rect.width) * 100;
+      const y = ((e.clientY - rect.top) / rect.height) * 100;
+      const half = 3;
+      const box: Pin["box"] = [
+        Math.max(0, x - half),
+        Math.max(0, y - half),
+        Math.min(100, x + half),
+        Math.min(100, y + half),
+      ];
+      const pins = pinsByFile.get(r.id) ?? [];
+      pins.push({ page: m.page, box });
+      void postPins(r.id, jobId, pins);
+    });
+    holder.appendChild(img);
+    const cap = document.createElement("div");
+    cap.className = "mk-cap";
+    cap.textContent = `page ${m.page} \u00b7 click image to add a pin`;
+    holder.appendChild(cap);
+    wrap.appendChild(holder);
+  }
+  const pinBar = document.createElement("div");
+  pinBar.className = "pin-bar";
+  const count = document.createElement("span");
+  count.className = "meta-chip";
+  count.textContent = `${(pinsByFile.get(r.id) ?? []).length} manual pin(s) (purple M markers)`;
+  const undo = document.createElement("button");
+  undo.type = "button";
+  undo.className = "btn-ghost btn-small";
+  undo.textContent = "Undo last pin";
+  undo.addEventListener("click", () => {
+    const pins = pinsByFile.get(r.id) ?? [];
+    pins.pop();
+    void postPins(r.id, jobId, pins);
+  });
+  pinBar.append(count, undo);
+  wrap.appendChild(pinBar);
+  return wrap;
+}
+
+async function postPins(fileId: string, jobId: string, pins: Pin[]): Promise<void> {
+  pinsByFile.set(fileId, pins);
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/files/${encodeURIComponent(fileId)}/pins`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pins }),
+    });
+    if (!res.ok) {
+      const d = (await res.json().catch(() => ({}))) as { error?: string };
+      statusEl.textContent = d.error ?? "Could not save pins";
+      return;
+    }
+    const data = (await res.json()) as { markups?: Markup[]; hasAnnotatedPdf?: boolean };
+    if (lastJob) {
+      const f = lastJob.results.find((x) => x.id === fileId);
+      if (f) {
+        f.markups = data.markups;
+        f.hasAnnotatedPdf = data.hasAnnotatedPdf;
+      }
+      renderJob(lastJob);
+    }
+  } catch {
+    statusEl.textContent = "Could not save pins (server unreachable)";
+  }
+}
+
 function renderResult(r: JobFile, jobId: string): void {
   const card = document.createElement("article");
   card.className = "card" + (r.status === "error" || r.error ? " card-error" : "");
@@ -202,16 +283,7 @@ function renderResult(r: JobFile, jobId: string): void {
       card.appendChild(p);
     }
     if (r.markups && r.markups.length > 0) {
-      const wrap = document.createElement("div");
-      wrap.className = "markups";
-      for (const m of r.markups) {
-        const img = document.createElement("img");
-        img.src = m.dataUrl;
-        img.alt = `Annotated page ${m.page}`;
-        img.title = `Page ${m.page} with redline markups`;
-        wrap.appendChild(img);
-      }
-      card.appendChild(wrap);
+      card.appendChild(renderMarkups(r, jobId));
     }
     if (r.hasAnnotatedPdf) {
       const a = document.createElement("a");
@@ -288,6 +360,7 @@ jsonBtn.addEventListener("click", () => {
 reviewBtn.addEventListener("click", async () => {
   if (selectedFiles.length === 0) return;
   if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+  pinsByFile.clear();
   const form = new FormData();
   for (const f of selectedFiles) form.append("files", f, f.name);
   reviewBtn.disabled = true;
