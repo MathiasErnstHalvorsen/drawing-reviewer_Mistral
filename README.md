@@ -28,7 +28,10 @@ Two review paths, chosen automatically per PDF:
   as the system prompt for every drawing. Replace the default content with
   your own 2D-drawing-review skill; the app appends a fixed output-format
   instruction (strict JSON `actions`/`notes`), so your file only describes how
-  to review.
+  to review. The file is **re-read on every review request**: just edit and
+  save it — no restart needed (the Terminal logs "Reviewer skill loaded…" each
+  time it changes). Point `REVIEWER_SKILL_FILE` in `.env` at a different file
+  if you prefer.
 - In dev, Vite (port 5173) proxies `/api/*` to the API server (port 3000).
 - In production, `vite build` outputs the browser app into `public/`, which
   the Express server serves.
@@ -60,7 +63,8 @@ Optionally set `PORT` (default 3000), `MISTRAL_MODEL` (default
 `mistral-small-latest`), and `MISTRAL_VISION_MODEL` (default
 `pixtral-large-latest`).
 
-Put your own reviewer skill in `skills/2d-drawing-reviewer.md`.
+Put your own reviewer skill in `skills/2d-drawing-reviewer.md` (edit + save —
+the app picks it up automatically on the next review, no restart needed).
 
 ## Run locally in the browser
 

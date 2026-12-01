@@ -41,19 +41,29 @@ const OUTPUT_INSTRUCTIONS = [
   '"notes" = remarks, questions, or items to verify. If something is missing or illegible, say so in "notes".',
 ].join("\n");
 
-function loadReviewerSkill(): string {
-  const skillPath = path.join(__dirname, "..", "skills", "2d-drawing-reviewer.md");
-  try {
-    const skill = fs.readFileSync(skillPath, "utf8").trim();
-    console.log(`Loaded reviewer skill from ${skillPath} (${skill.length} chars)`);
-    return skill;
-  } catch {
-    console.warn("skills/2d-drawing-reviewer.md not found; using built-in default skill.");
-    return DEFAULT_SKILL;
-  }
-}
+const SKILL_PATH = process.env.REVIEWER_SKILL_FILE
+  ? path.resolve(process.env.REVIEWER_SKILL_FILE)
+  : path.join(__dirname, "..", "skills", "2d-drawing-reviewer.md");
 
-const reviewerSkill = `${loadReviewerSkill()}\n\n${OUTPUT_INSTRUCTIONS}`;
+let lastSkill: string | null = null;
+
+function loadReviewerSkill(): string {
+  let raw: string;
+  let source: string;
+  try {
+    raw = fs.readFileSync(SKILL_PATH, "utf8").trim();
+    source = SKILL_PATH;
+  } catch {
+    raw = DEFAULT_SKILL;
+    source = "built-in default (skill file not readable)";
+  }
+  const full = `${raw}\n\n${OUTPUT_INSTRUCTIONS}`;
+  if (full !== lastSkill) {
+    lastSkill = full;
+    console.log(`Reviewer skill loaded from ${source} (${raw.length} chars)`);
+  }
+  return full;
+}
 
 type TextChunk = { type: "text"; text: string };
 type ImageChunk = { type: "image_url"; imageUrl: string };
@@ -121,7 +131,7 @@ function imagePrompt(filename: string, pages: number, text: string, imageCount: 
   ].join("\n");
 }
 
-async function reviewFile(file: Express.Multer.File): Promise<ReviewResult> {
+async function reviewFile(file: Express.Multer.File, reviewerSkill: string): Promise<ReviewResult> {
   const base: ReviewResult = { filename: file.originalname };
   if (file.buffer.subarray(0, 5).toString("latin1") !== "%PDF-") {
     return { ...base, error: "Not a PDF file (missing %PDF header)" };
@@ -204,7 +214,8 @@ app.post("/api/review", upload.array("files", MAX_FILES), async (req, res) => {
   if (!files || files.length === 0) {
     return res.status(400).json({ error: `Upload 1-${MAX_FILES} PDF files in the "files" field` });
   }
-  const results = await Promise.all(files.map(reviewFile));
+  const reviewerSkill = loadReviewerSkill();
+  const results = await Promise.all(files.map((f) => reviewFile(f, reviewerSkill)));
   return res.json({ results });
 });
 
