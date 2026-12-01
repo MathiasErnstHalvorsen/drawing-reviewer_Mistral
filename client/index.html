@@ -3,19 +3,53 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>2D Drawing Reviewer</title>
+    <title>Drawing Reviewer</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛰️</text></svg>" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
   </head>
   <body>
+    <header class="topbar">
+      <div class="brand"><span class="logo">🛰️</span> DRAWING&nbsp;REVIEWER</div>
+      <div class="tag">Mistral API · runs locally</div>
+    </header>
+
     <main>
-      <header>2D Drawing Reviewer</header>
-      <section class="upload">
-        <input type="file" id="files" accept="application/pdf,.pdf" multiple />
-        <button id="review" type="button">Review drawings</button>
+      <section class="hero">
+        <h1>Review 2D drawings<br />with AI</h1>
+        <p>
+          Upload PDF drawings and get <strong>actions</strong> and <strong>notes</strong> on each
+          one — reviewed with your own skill, straight from the Mistral API.
+        </p>
       </section>
-      <ul id="filelist"></ul>
-      <div id="status"></div>
-      <div id="results"></div>
+
+      <section class="panel">
+        <label id="dropzone" class="dropzone">
+          <input type="file" id="files" accept="application/pdf,.pdf" multiple hidden />
+          <span class="dz-icon">⬆</span>
+          <span class="dz-title">Drag &amp; drop PDF drawings here</span>
+          <span class="dz-sub">or click to browse · up to 10 files · 25 MB each</span>
+        </label>
+        <div id="filelist" class="chips"></div>
+        <div class="actions-row">
+          <button id="review" class="btn-primary" type="button" disabled>Review drawings</button>
+          <span id="status" class="status"></span>
+        </div>
+      </section>
+
+      <section id="results" class="results">
+        <div class="empty">No drawings reviewed yet.</div>
+      </section>
     </main>
+
+    <footer class="footer">
+      The API key stays on your server — files are only sent to the Mistral API for review.
+    </footer>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
