@@ -13,7 +13,7 @@ import { Mistral } from "@mistralai/mistralai";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const MODEL = process.env.MISTRAL_MODEL ?? "mistral-small-latest";
-const VISION_MODEL = process.env.MISTRAL_VISION_MODEL ?? "mistral-small-latest";
+const VISION_MODEL = process.env.MISTRAL_VISION_MODEL ?? "mistral-large-4";
 const MAX_FILES = 10;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_TEXT_CHARS = 60_000;
