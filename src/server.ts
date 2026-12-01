@@ -10,7 +10,7 @@ import { Mistral } from "@mistralai/mistralai";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const MODEL = process.env.MISTRAL_MODEL ?? "mistral-small-latest";
-const VISION_MODEL = process.env.MISTRAL_VISION_MODEL ?? "pixtral-large-latest";
+const VISION_MODEL = process.env.MISTRAL_VISION_MODEL ?? "mistral-small-latest";
 const MAX_FILES = 10;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_TEXT_CHARS = 60_000;
@@ -84,6 +84,15 @@ type ReviewResult = {
   error?: string;
 };
 
+function apiErrorMessage(model: string, status?: number): string {
+  const base = "Mistral API request failed";
+  if (status === 401) return `${base} (401: invalid API key — check MISTRAL_API_KEY in .env)`;
+  if (status === 403 || status === 404)
+    return `${base} (${status}: model "${model}" not found/not enabled — pick an available model in the Mistral console)`;
+  if (status === 429) return `${base} (429: rate limit or quota exhausted — check billing/usage in the Mistral console)`;
+  return status ? `${base} (HTTP ${status})` : base;
+}
+
 async function callModel(model: string, messages: ChatMessage[]): Promise<string> {
   const completion = await client.chat.complete({ model, messages });
   const content = completion.choices[0]?.message?.content;
@@ -153,6 +162,7 @@ async function reviewFile(file: Express.Multer.File, reviewerSkill: string): Pro
     const useImages = text.trim().length < MIN_TEXT_CHARS;
     const via: "text" | "images" = useImages ? "images" : "text";
     const model = useImages ? VISION_MODEL : MODEL;
+    let imagePages: number | undefined;
 
     try {
       if (!useImages) {
@@ -169,6 +179,7 @@ async function reviewFile(file: Express.Multer.File, reviewerSkill: string): Pro
         imageDataUrl: true,
       });
       const images = shots.pages.map((p) => p.dataUrl).filter((u): u is string => Boolean(u));
+      imagePages = images.length;
       if (images.length === 0) {
         return {
           ...withMeta,
@@ -189,12 +200,13 @@ async function reviewFile(file: Express.Multer.File, reviewerSkill: string): Pro
         ...withMeta,
         via,
         model,
-        imagePages: images.length,
+        imagePages,
         ...parseReview(raw),
       };
     } catch (err) {
+      const status = (err as { statusCode?: number } | undefined)?.statusCode;
       console.error(`Mistral API error for ${file.originalname}:`, err);
-      return { ...withMeta, via, model, error: "Mistral API request failed" };
+      return { ...withMeta, via, model, imagePages, error: apiErrorMessage(model, status) };
     }
   } finally {
     await parser.destroy().catch(() => {});

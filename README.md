@@ -15,7 +15,9 @@ Two review paths, chosen automatically per PDF:
   with `MISTRAL_MODEL` (default `mistral-small-latest`).
 - **Image-only / scanned PDF** (little or no extractable text, like the ones in
   your screenshot): the first pages are rendered to images and reviewed
-  visually with `MISTRAL_VISION_MODEL` (default `pixtral-large-latest`).
+  visually with `MISTRAL_VISION_MODEL` (default `mistral-small-latest`, which
+  accepts images; note `pixtral-*` models were retired by Mistral — use e.g.
+  `mistral-large-latest` for higher quality).
 
 ## Architecture
 
@@ -61,7 +63,7 @@ MISTRAL_API_KEY=your-mistral-api-key-here
 Get a key from the [Mistral AI console](https://console.mistral.ai/api-keys/).
 Optionally set `PORT` (default 3000), `MISTRAL_MODEL` (default
 `mistral-small-latest`), and `MISTRAL_VISION_MODEL` (default
-`pixtral-large-latest`).
+`mistral-small-latest`).
 
 Put your own reviewer skill in `skills/2d-drawing-reviewer.md` (edit + save —
 the app picks it up automatically on the next review, no restart needed).
@@ -121,7 +123,7 @@ Response:
       "pages": 1,
       "textChars": 16,
       "via": "images",
-      "model": "pixtral-large-latest",
+      "model": "mistral-small-latest",
       "imagePages": 1,
       "actions": ["..."],
       "notes": ["..."]
