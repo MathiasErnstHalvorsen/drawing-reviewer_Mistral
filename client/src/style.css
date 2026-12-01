@@ -309,3 +309,115 @@ pre {
   font-size: 0.78rem;
   padding: 1.5rem 1rem 2rem;
 }
+
+.report-bar {
+  display: flex;
+  gap: 0.6rem;
+  margin-top: 1.25rem;
+}
+
+.btn-ghost {
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 0.6rem 1rem;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.btn-ghost:hover { border-color: var(--accent); background: rgba(139, 92, 246, 0.1); }
+
+.btn-small { padding: 0.45rem 0.8rem; font-size: 0.78rem; margin-top: 0.8rem; }
+
+.findings {
+  margin: 0.8rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.finding {
+  display: flex;
+  gap: 0.55rem;
+  align-items: flex-start;
+  line-height: 1.45;
+  font-size: 0.92rem;
+}
+
+.fnum {
+  flex: none;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: 50%;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.72rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 0.1rem;
+}
+
+.sev {
+  flex: none;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 0.18rem 0.45rem;
+  border-radius: 6px;
+  margin-top: 0.18rem;
+}
+
+.sev-critical { background: rgba(255, 59, 48, 0.18); color: #ff6b61; }
+.sev-major { background: rgba(255, 149, 0, 0.16); color: #ffa53d; }
+.sev-minor { background: rgba(255, 214, 10, 0.14); color: #ffd60a; }
+
+.fbody { flex: 1; min-width: 0; }
+.type-note .fbody { color: #ddd3ff; }
+.type-action .fbody { color: var(--text); }
+
+.fchips { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.25rem; }
+
+.fchip {
+  font-size: 0.68rem;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.12rem 0.5rem;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.markups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 0.9rem;
+}
+
+.markups img {
+  max-height: 240px;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: zoom-in;
+}
+
+.pending {
+  color: var(--muted);
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.8rem 0 0;
+  font-size: 0.9rem;
+}

@@ -99,38 +99,56 @@ npm start         # serves everything on http://localhost:3000
 npm run typecheck   # type-checks both the API server and the browser app
 ```
 
+## Features
+
+- **Structured findings** — each finding has `type` (action/note), `severity`
+  (critical/major/minor), `text`, plus `location`, `standard` (e.g. ASME
+  clause) and `page` when the model can place it.
+- **Live per-file progress** — reviews run as a background job; the UI polls
+  and shows each file as queued → reviewing → done.
+- **Redline markups** — for visual reviews, findings with a `box` (percent of
+  the page image) are drawn as numbered, severity-colored boxes on the page.
+  Each card shows the annotated page image and an **Annotated PDF** download.
+- **Result cache** — files are hashed (SHA-256); re-uploading an unchanged PDF
+  returns the cached result instantly (errors are never cached).
+- **Export** — combined **Report (PDF)** for the whole batch and a **Findings
+  (JSON)** download.
+
 ## API
 
 `POST /api/review` — `multipart/form-data` with 1–10 PDF files in the `files`
-field (max 25 MB each).
+field (max 25 MB each). Returns `202 { "jobId": "…" }` immediately; files are
+reviewed sequentially in the background.
 
-Response:
+`GET /api/jobs/:id` — poll for progress:
 
 ```json
 {
-  "results": [
-    {
-      "filename": "drawing-a.pdf",
-      "pages": 1,
-      "textChars": 298,
-      "via": "text",
-      "model": "mistral-small-latest",
-      "actions": ["Add missing general tolerance block"],
-      "notes": ["Revision C title block looks complete"]
-    },
-    {
-      "filename": "scan.pdf",
-      "pages": 1,
-      "textChars": 16,
-      "via": "images",
-      "model": "mistral-small-latest",
-      "imagePages": 1,
-      "actions": ["..."],
-      "notes": ["..."]
-    }
-  ]
+  "job": {
+    "id": "…", "status": "running" | "done", "createdAt": 1234567890,
+    "results": [
+      {
+        "id": "…", "filename": "scan.pdf", "status": "done",
+        "pages": 1, "textChars": 16, "via": "images", "model": "mistral-small-latest",
+        "imagePages": 1, "hasAnnotatedPdf": true,
+        "markups": [{ "page": 1, "dataUrl": "data:image/png;base64,…" }],
+        "findings": [
+          {
+            "type": "action", "severity": "major",
+            "text": "No general tolerance block in the title block.",
+            "location": "sheet 1, title block", "standard": "ASME Y14.5-2018",
+            "page": 1, "box": [55, 88, 40, 10]
+          }
+        ]
+      }
+    ]
+  }
 }
 ```
+
+`GET /api/jobs/:id/report.pdf` — combined PDF report of the whole job.
+`GET /api/jobs/:id/files/:fileId/annotated.pdf` — redlined PDF for one file
+(only when findings have boxes). Jobs expire after 1 h.
 
 Each file is reviewed independently; a failure on one PDF does not fail the
 batch (it is reported in that file's `error` field).
@@ -142,3 +160,5 @@ batch (it is reported in that file's `error` field).
   and reviewed visually with the vision model — this uses more tokens per page.
 - Up to 10 files per request, 25 MB per file, and extracted text is truncated
   to 60,000 characters per file before being sent to the model.
+- Redline boxes come from the model's own coordinates — treat them as a guide
+  and always check the drawing itself.

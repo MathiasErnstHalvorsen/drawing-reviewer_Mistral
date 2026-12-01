@@ -1,17 +1,36 @@
 import "./style.css";
 
-type ReviewResult = {
+type Severity = "critical" | "major" | "minor";
+
+type Finding = {
+  type: "action" | "note";
+  severity: Severity;
+  text: string;
+  location?: string;
+  standard?: string;
+  page?: number;
+  box?: [number, number, number, number] | null;
+};
+
+type Markup = { page: number; dataUrl: string };
+
+type JobFile = {
+  id: string;
   filename: string;
+  status: "pending" | "working" | "done" | "error";
   pages?: number;
   textChars?: number;
   via?: "text" | "images";
   model?: string;
   imagePages?: number;
-  actions?: string[];
-  notes?: string[];
+  findings?: Finding[];
   raw?: string;
   error?: string;
+  markups?: Markup[];
+  hasAnnotatedPdf?: boolean;
 };
+
+type Job = { id: string; status: "running" | "done"; createdAt: number; results: JobFile[] };
 
 const filesInput = document.getElementById("files") as HTMLInputElement;
 const dropzone = document.getElementById("dropzone") as HTMLLabelElement;
@@ -19,8 +38,13 @@ const reviewBtn = document.getElementById("review") as HTMLButtonElement;
 const fileList = document.getElementById("filelist") as HTMLDivElement;
 const statusEl = document.getElementById("status") as HTMLSpanElement;
 const resultsEl = document.getElementById("results") as HTMLDivElement;
+const reportBar = document.getElementById("reportbar") as HTMLDivElement;
+const reportLink = document.getElementById("reportLink") as HTMLAnchorElement;
+const jsonBtn = document.getElementById("jsonBtn") as HTMLButtonElement;
 
 let selectedFiles: File[] = [];
+let lastJob: Job | null = null;
+let pollTimer: number | undefined;
 
 function fmtSize(bytes: number): string {
   return bytes >= 1024 * 1024
@@ -80,37 +104,7 @@ function showEmpty(msg: string): void {
   resultsEl.appendChild(d);
 }
 
-function listSection(title: string, items: string[], cls: string): HTMLElement {
-  const sec = document.createElement("div");
-  sec.className = `section ${cls}`;
-  const h = document.createElement("h4");
-  h.textContent = title;
-  sec.appendChild(h);
-  const ul = document.createElement("ul");
-  for (const item of items) {
-    const li = document.createElement("li");
-    li.textContent = item;
-    ul.appendChild(li);
-  }
-  sec.appendChild(ul);
-  return sec;
-}
-
-function renderResult(r: ReviewResult): void {
-  const card = document.createElement("article");
-  card.className = "card" + (r.error ? " card-error" : "");
-
-  const head = document.createElement("div");
-  head.className = "card-head";
-  const icon = document.createElement("span");
-  icon.className = "file-icon";
-  icon.textContent = "\uD83D\uDCC4";
-  const name = document.createElement("h3");
-  name.textContent = r.filename;
-  name.title = r.filename;
-  head.append(icon, name);
-  card.appendChild(head);
-
+function metaChips(r: JobFile): HTMLElement {
   const meta = document.createElement("div");
   meta.className = "meta";
   const parts: string[] = [];
@@ -125,29 +119,142 @@ function renderResult(r: ReviewResult): void {
     c.textContent = p;
     meta.appendChild(c);
   }
-  card.appendChild(meta);
+  return meta;
+}
 
-  if (r.error) {
+function renderFindings(r: JobFile): HTMLElement {
+  const wrap = document.createElement("div");
+  const ul = document.createElement("ul");
+  ul.className = "findings";
+  (r.findings ?? []).forEach((f, i) => {
+    const li = document.createElement("li");
+    li.className = `finding sev-${f.severity} type-${f.type}`;
+    const num = document.createElement("span");
+    num.className = "fnum";
+    num.textContent = String(i + 1);
+    num.title = "Redline number on the annotated PDF";
+    const sev = document.createElement("span");
+    sev.className = `sev sev-${f.severity}`;
+    sev.textContent = f.severity.toUpperCase();
+    const body = document.createElement("div");
+    body.className = "fbody";
+    const text = document.createElement("span");
+    text.textContent = `${f.type === "action" ? "\u26a0 " : "\u2139 "}${f.text}`;
+    body.appendChild(text);
+    const chips = document.createElement("div");
+    chips.className = "fchips";
+    if (f.location) {
+      const c = document.createElement("span");
+      c.className = "fchip";
+      c.textContent = `\ud83d\udccd ${f.location}${f.page ? ` (p.${f.page})` : ""}`;
+      chips.appendChild(c);
+    }
+    if (f.standard) {
+      const c = document.createElement("span");
+      c.className = "fchip";
+      c.textContent = f.standard;
+      chips.appendChild(c);
+    }
+    if (chips.childNodes.length > 0) body.appendChild(chips);
+    li.append(num, sev, body);
+    ul.appendChild(li);
+  });
+  wrap.appendChild(ul);
+  return wrap;
+}
+
+function renderResult(r: JobFile, jobId: string): void {
+  const card = document.createElement("article");
+  card.className = "card" + (r.status === "error" || r.error ? " card-error" : "");
+
+  const head = document.createElement("div");
+  head.className = "card-head";
+  const icon = document.createElement("span");
+  icon.className = "file-icon";
+  icon.textContent = "\uD83D\uDCC4";
+  const name = document.createElement("h3");
+  name.textContent = r.filename;
+  name.title = r.filename;
+  head.append(icon, name);
+  card.appendChild(head);
+  card.appendChild(metaChips(r));
+
+  if (r.status === "pending" || r.status === "working") {
+    const p = document.createElement("p");
+    p.className = "pending";
+    p.innerHTML = `<span class="spinner"></span> ${r.status === "working" ? "Reviewing\u2026" : "Queued\u2026"}`;
+    card.appendChild(p);
+  } else if (r.error) {
     const p = document.createElement("p");
     p.className = "error";
     p.textContent = r.error;
     card.appendChild(p);
   } else {
-    if (r.actions && r.actions.length > 0) card.appendChild(listSection("Actions", r.actions, "actions"));
-    if (r.notes && r.notes.length > 0) card.appendChild(listSection("Notes", r.notes, "notes"));
-    if (r.raw) {
+    if (r.findings && r.findings.length > 0) card.appendChild(renderFindings(r));
+    else if (r.raw) {
       const pre = document.createElement("pre");
       pre.textContent = r.raw;
       card.appendChild(pre);
-    }
-    if (!r.actions?.length && !r.notes?.length && !r.raw) {
+    } else {
       const p = document.createElement("p");
       p.className = "meta";
       p.textContent = "No findings — the drawing looks fine per your skill.";
       card.appendChild(p);
     }
+    if (r.markups && r.markups.length > 0) {
+      const wrap = document.createElement("div");
+      wrap.className = "markups";
+      for (const m of r.markups) {
+        const img = document.createElement("img");
+        img.src = m.dataUrl;
+        img.alt = `Annotated page ${m.page}`;
+        img.title = `Page ${m.page} with redline markups`;
+        wrap.appendChild(img);
+      }
+      card.appendChild(wrap);
+    }
+    if (r.hasAnnotatedPdf) {
+      const a = document.createElement("a");
+      a.className = "btn-ghost btn-small";
+      a.href = `/api/jobs/${jobId}/files/${r.id}/annotated.pdf`;
+      a.download = `${r.filename.replace(/\.pdf$/i, "")}.annotated.pdf`;
+      a.textContent = "\u2b07 Annotated PDF (redlines)";
+      card.appendChild(a);
+    }
   }
   resultsEl.appendChild(card);
+}
+
+function renderJob(job: Job): void {
+  lastJob = job;
+  resultsEl.innerHTML = "";
+  for (const r of job.results) renderResult(r, job.id);
+  const done = job.results.filter((r) => r.status === "done").length;
+  const total = job.results.length;
+  if (job.status === "done") {
+    statusEl.textContent = `Done \u2014 ${done}/${total} reviewed`;
+    reportBar.hidden = false;
+    reportLink.href = `/api/jobs/${job.id}/report.pdf`;
+  } else {
+    statusEl.innerHTML = `<span class="spinner"></span> Reviewing\u2026 ${done}/${total} done`;
+    reportBar.hidden = true;
+  }
+}
+
+async function poll(jobId: string): Promise<void> {
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+    if (!res.ok) {
+      statusEl.textContent = "Job not found (it may have expired).";
+      return;
+    }
+    const data = (await res.json()) as { job: Job };
+    renderJob(data.job);
+    if (data.job.status === "done") return;
+    pollTimer = window.setTimeout(() => void poll(jobId), 800);
+  } catch {
+    pollTimer = window.setTimeout(() => void poll(jobId), 1500);
+  }
 }
 
 filesInput.addEventListener("change", () => addFiles(filesInput.files ?? []));
@@ -168,21 +275,30 @@ dropzone.addEventListener("drop", (e) => {
   if (e.dataTransfer) addFiles(Array.from(e.dataTransfer.files));
 });
 
+jsonBtn.addEventListener("click", () => {
+  if (!lastJob) return;
+  const blob = new Blob([JSON.stringify(lastJob, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "drawing-review.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+
 reviewBtn.addEventListener("click", async () => {
   if (selectedFiles.length === 0) return;
+  if (pollTimer !== undefined) window.clearTimeout(pollTimer);
   const form = new FormData();
   for (const f of selectedFiles) form.append("files", f, f.name);
   reviewBtn.disabled = true;
-  statusEl.innerHTML = `<span class="spinner"></span> Reviewing ${selectedFiles.length} drawing${selectedFiles.length === 1 ? "" : "s"}\u2026`;
+  statusEl.innerHTML = `<span class="spinner"></span> Uploading ${selectedFiles.length} drawing${selectedFiles.length === 1 ? "" : "s"}\u2026`;
   resultsEl.innerHTML = "";
+  reportBar.hidden = true;
   try {
     const res = await fetch("/api/review", { method: "POST", body: form });
-    const data = (await res.json()) as { results?: ReviewResult[]; error?: string };
-    if (!res.ok) throw new Error(data.error ?? "Review request failed");
-    const results = data.results ?? [];
-    if (results.length === 0) showEmpty("No results returned.");
-    for (const r of results) renderResult(r);
-    statusEl.textContent = `Done \u2014 ${results.length} drawing${results.length === 1 ? "" : "s"} reviewed`;
+    const data = (await res.json()) as { jobId?: string; error?: string };
+    if (!res.ok || !data.jobId) throw new Error(data.error ?? "Review request failed");
+    await poll(data.jobId);
   } catch (err) {
     statusEl.textContent = err instanceof Error ? err.message : "Review request failed";
     showEmpty("Review failed \u2014 see the message above.");
