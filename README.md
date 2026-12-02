@@ -1,9 +1,11 @@
 # 2D Drawing Reviewer
 
-A browser app for reviewing 2D engineering drawings. Upload one or more PDF
-drawings; the server extracts each PDF's text and sends it to the Mistral API
-with your reviewer skill as the system prompt. You get back **actions** (things
-to fix) and **notes** (remarks / things to verify) for **each** drawing.
+A browser app for reviewing 2D engineering drawings. Upload one or more
+drawings — **PDF, PNG or JPG** (images are treated as single-page drawings);
+the server extracts each PDF's text (or uses the image directly) and sends it
+to the Mistral API with your reviewer skill as the system prompt. You get back
+**actions** (things to fix) and **notes** (remarks / things to verify) for
+**each** file.
 
 The API uses the official TypeScript SDK
 ([`@mistralai/mistralai`](https://github.com/mistralai/client-ts)). The API key
@@ -123,9 +125,9 @@ npm run typecheck   # type-checks both the API server and the browser app
 
 ## API
 
-`POST /api/review` — `multipart/form-data` with 1–10 PDF files in the `files`
-field (max 25 MB each). Returns `202 { "jobId": "…" }` immediately; files are
-reviewed sequentially in the background.
+`POST /api/review` — `multipart/form-data` with 1–10 files (PDF, PNG or JPEG)
+in the `files` field (max 25 MB each). Returns `202 { "jobId": "…" }`
+immediately; files are reviewed sequentially in the background.
 
 `GET /api/jobs/:id` — poll for progress:
 

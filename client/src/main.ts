@@ -64,8 +64,9 @@ function syncInput(): void {
 
 function addFiles(list: Iterable<File>): void {
   for (const f of list) {
-    const isPdf = f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf");
-    if (isPdf && !selectedFiles.some((x) => x.name === f.name && x.size === f.size)) {
+    const okType =
+      ["application/pdf", "image/png", "image/jpeg"].includes(f.type) || /\.(pdf|png|jpe?g)$/i.test(f.name);
+    if (okType && !selectedFiles.some((x) => x.name === f.name && x.size === f.size)) {
       selectedFiles.push(f);
     }
   }

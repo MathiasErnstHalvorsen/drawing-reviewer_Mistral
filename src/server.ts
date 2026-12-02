@@ -480,19 +480,30 @@ async function buildReportPdf(job: Job): Promise<Buffer> {
   return await new Promise<Buffer>((resolve) => doc.on("end", () => resolve(Buffer.concat(chunks))));
 }
 
+function detectFileType(buffer: Buffer): "pdf" | "png" | "jpeg" | null {
+  if (buffer.subarray(0, 5).toString("latin1") === "%PDF-") return "pdf";
+  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "png";
+  if (buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return "jpeg";
+  return null;
+}
+
 async function reviewFile(
   file: Express.Multer.File,
   skill: string,
 ): Promise<{ result: FileResult; annotatedPdf?: Buffer; pageImgs?: PageImg[] }> {
   const base: FileResult = { filename: file.originalname };
-  if (file.buffer.subarray(0, 5).toString("latin1") !== "%PDF-") {
-    return { result: { ...base, error: "Not a PDF file (missing %PDF header)" } };
+  const type = detectFileType(file.buffer);
+  if (!type) {
+    return { result: { ...base, error: "Unsupported file type — upload PDF, PNG or JPEG" } };
   }
 
-  const parser = new PDFParse({ data: file.buffer });
-  try {
-    let text: string;
-    let pages: number;
+  let text = "";
+  let pages = 1;
+  let pageImgs: PageImg[] | undefined;
+  let parser: PDFParse | undefined;
+
+  if (type === "pdf") {
+    parser = new PDFParse({ data: file.buffer });
     try {
       const result = await parser.getText();
       text = result.text ?? "";
@@ -501,12 +512,30 @@ async function reviewFile(
       console.error(`PDF text extraction failed for ${file.originalname}:`, err);
       return { result: { ...base, error: "Could not extract text from this PDF" } };
     }
+  } else {
+    try {
+      const img = await loadImage(file.buffer);
+      const mime = type === "png" ? "image/png" : "image/jpeg";
+      pageImgs = [
+        {
+          png: file.buffer,
+          dataUrl: `data:${mime};base64,${file.buffer.toString("base64")}`,
+          width: img.width,
+          height: img.height,
+          page: 1,
+        },
+      ];
+    } catch {
+      return { result: { ...base, error: "Could not read this image file" } };
+    }
+  }
+
+  try {
     const meta: FileResult = { ...base, pages, textChars: text.length };
-    const useImages = text.trim().length < MIN_TEXT_CHARS;
+    const useImages = pageImgs !== undefined || text.trim().length < MIN_TEXT_CHARS;
     const via: "text" | "images" = useImages ? "images" : "text";
     const model = useImages ? VISION_MODEL : MODEL;
     let imagePages: number | undefined;
-    let pageImgs: PageImg[] | undefined;
 
     try {
       if (!useImages) {
@@ -518,19 +547,21 @@ async function reviewFile(
         return { result: { ...meta, via, model, ...parsed } };
       }
 
-      const shots = await parser.getScreenshot({
-        first: MAX_IMAGE_PAGES,
-        desiredWidth: IMAGE_DESIRED_WIDTH,
-        imageBuffer: true,
-        imageDataUrl: true,
-      });
-      pageImgs = shots.pages.map((p) => ({
-        png: Buffer.from(p.data.buffer, p.data.byteOffset, p.data.byteLength),
-        dataUrl: p.dataUrl,
-        width: p.width,
-        height: p.height,
-        page: p.pageNumber,
-      }));
+      if (!pageImgs) {
+        const shots = await parser!.getScreenshot({
+          first: MAX_IMAGE_PAGES,
+          desiredWidth: IMAGE_DESIRED_WIDTH,
+          imageBuffer: true,
+          imageDataUrl: true,
+        });
+        pageImgs = shots.pages.map((p) => ({
+          png: Buffer.from(p.data.buffer, p.data.byteOffset, p.data.byteLength),
+          dataUrl: p.dataUrl,
+          width: p.width,
+          height: p.height,
+          page: p.pageNumber,
+        }));
+      }
       const images: string[] = [];
       for (const p of pageImgs) {
         images.push(await modelImageDataUrl(p.png));
@@ -582,7 +613,7 @@ async function reviewFile(
       return { result: { ...meta, via, model, imagePages, error: apiErrorMessage(model, status) }, pageImgs };
     }
   } finally {
-    await parser.destroy().catch(() => {});
+    if (parser) await parser.destroy().catch(() => {});
   }
 }
 
